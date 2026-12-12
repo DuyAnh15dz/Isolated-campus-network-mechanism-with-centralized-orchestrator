@@ -1,0 +1,19 @@
+[Unit]
+Description=CSN301 Orchestrator Approval Dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=eiu123
+Group=eiu123
+WorkingDirectory=/home/eiu123/orchestrator
+EnvironmentFile=/etc/orchestrator/dashboard.env
+ExecStart=/home/eiu123/orch-venv/bin/python /home/eiu123/orchestrator/dashboard.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

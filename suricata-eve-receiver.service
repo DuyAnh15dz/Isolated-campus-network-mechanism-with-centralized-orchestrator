@@ -1,0 +1,14 @@
+[Unit]
+Description=Receive Suricata EVE alerts on the Orchestrator database
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/suricata_eve_receiver.py --host 0.0.0.0 --port 5515 --db /home/eiu123/orchestrator/orchestrator.db --allow-source 192.168.40.11
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Forward new Suricata EVE alerts to Management Listener
+After=network-online.target suricata.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=EVE_PATH=/var/log/suricata/eve.json
+Environment=MANAGEMENT_IP=192.168.40.10
+Environment=MANAGEMENT_PORT=5515
+ExecStart=/usr/bin/python3 /usr/local/sbin/suricata_eve_forwarder.py
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,71 @@
+# Giới Thiệu Cấu Trúc & Kiến Trúc Hệ Thống (Dự Án CSN 301)
+
+**Tên đề tài:** Design of Internal Network with Isolation Defense Mechanism and Centralized Orchestrator  
+**Mô hình tổng thể:** Kiến trúc Phân cấp 3 tầng (**Core – Distribution – Access**) kết hợp **Phân vùng Bảo mật (Security Zoning)** và **Giám sát Lưu lượng Thụ động (Out-of-Band TAP/Mirroring)**.
+
+---
+
+## 1. Tổng Quan Mô Hình Thiết Kế
+
+Hệ thống được xây dựng dựa trên chuẩn thiết kế mạng campus doanh nghiệp của Cisco, chia thành **3 khối kiến trúc chức năng** phối hợp chặt chẽ với nhau:
+
+1. **Khối Hạ tầng Mạng Lõi (3-Tier Campus Architecture):** Đảm bảo khả năng mở rộng, định tuyến tốc độ cao và tách bạch miền quảng bá (Broadcast Domain) thông qua VLAN.
+2. **Khối Phân Vùng Bảo Mật (Security Zones & Defense-in-Depth):** Chia nhỏ mạng thành các vùng có mức độ tin cậy khác nhau (`USERS`, `SERVERS`, `DMZ`, `MANAGEMENT`, `QUARANTINE`), áp đặt tường lửa 2 lớp tại biên và ACL trên từng phân vùng.
+3. **Khối Giám Sát & Điều Phối Tập Trung (Out-of-Band IDS & Orchestrator):** Thu thập bản sao lưu lượng thụ động không gây nghẽn cổ chai, kết hợp bộ điều phối trung tâm để tự động hóa quy trình phòng thủ 4 pha (**Phát hiện → Cô lập → Quét diệt → Khôi phục**).
+
+---
+
+## 2. Chi Tiết Các Tầng & Phân Vùng Trong Hệ Thống
+
+### 2.1. Kiến Trúc Phân Cấp 3 Tầng (Mạng Nội Bộ)
+
+* **Tầng Biên (Edge / Perimeter Layer):**
+  * **`ISP_ROUTER` & `Edge_Router`:** Đóng vai trò cửa ngõ kết nối Internet, thực hiện biên dịch địa chỉ NAT 2 lớp (**Double NAT / PAT**), chạy định tuyến động **OSPF Area 0** với mạng lõi và triển khai **Firewall 2 lớp** bảo vệ vùng DMZ.
+* **Tầng Lõi (Core Layer):**
+  * **`CoreSwitch` (Layer 3 Switch):** Xương sống trung tâm của toàn bộ mạng nội bộ. Thực hiện định tuyến liên VLAN (**Inter-VLAN Routing** qua các cổng SVI), trao đổi định tuyến OSPF với `Edge_Router` và áp đặt các bộ lọc bảo mật mức vùng (`USERS_IN`, `SERVERS_IN`, `MGMT_IN`, `QUAR_IN`).
+* **Tầng Phân Phối (Distribution Layer):**
+  * **`Dist_Switch13`, `Dist_Switch14`, `Dist_Switch15`:** Đóng vai trò gom lưu lượng từ các switch truy cập bên dưới đẩy lên `CoreSwitch`, đồng thời truyền tải các đường Trunk (`802.1Q`) mang lưu lượng dữ liệu, quản trị (`VLAN 40`) và cách ly (`VLAN 88`).
+* **Tầng Truy Cập (Access Layer):**
+  * **`Access_Switch16`, `Access_Switch17`, `Access_Switch18`:** Điểm kết nối trực tiếp tới các thiết bị đầu cuối người dùng (`VPC`, `VPC6`, `VPC7`, `EICAR` thuộc `VLAN 10`) và máy chủ nội bộ (`InternalBackup Server` thuộc `VLAN 20`). Đây là nơi thực thi các hành động cô lập động mức Layer 2 (**VACL `VLAN10_ISOLATION`** và chuyển cổng sang `VLAN 88`).
+
+---
+
+### 2.2. Các Phân Vùng Bảo Mật (Security Zones)
+
+| VLAN | Tên Phân Vùng | Dải Mạng (Subnet) | Gateway | Thiết Bị / Dịch Vụ Chính | Chính Sách Bảo Mật Cốt Lõi |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **10** | `USERS` | `192.168.10.0/24` | `192.168.10.1` *(Core)* | `VPC`, `VPC6`, `VPC7`, `EICAR` | Chỉ được truy cập Web nội bộ, dịch vụ công cộng DMZ và Internet. Chặn truy cập vùng Quản trị & Backup. |
+| **20** | `SERVERS` | `192.168.20.0/24` | `192.168.20.1` *(Core)* | `InternalBackup Server` (`.10`) | Lưu trữ dữ liệu sao lưu sạch. Áp dụng nguyên tắc chỉ phản hồi (`established`), cấm tự ý kết nối ra ngoài. |
+| **30** | `DMZ` | `192.168.30.0/24` | `192.168.30.1` *(Edge)* | `DMZ_Switch` (`.2`), `Web/Mail/DNS Server` (`.10`) | Cung cấp dịch vụ công cộng (`80, 443, 25, 53`). Bị khóa chặt chiều đi vào nội bộ bởi Firewall Lớp 2 (`DMZ_IN`). |
+| **40** | `MANAGEMENT` | `192.168.40.0/24` | `192.168.40.1` *(Core)* | `Management Server` (`.10`), `IDS` (`.11`), `Mirror Server` (`.20`), SVI các Switch | Vùng quản trị biệt lập. Chỉ duy nhất `Management Server` có quyền SSH cấu hình toàn bộ thiết bị mạng. |
+| **88** | `QUARANTINE` | `192.168.88.0/24` | `192.168.88.1` *(Core)* | `Quarantine Switch` (`.88`), `Quarantine Server` (`.10`) | Vùng "nhốt" thiết bị nhiễm mã độc. Cắt đứt hoàn toàn khỏi mạng nội bộ và Internet, chỉ cho phép `Quarantine Server` quét diệt virus bằng ClamAV qua NFS. |
+
+---
+
+### 2.3. Kiến Trúc Giám Sát Lưu Lượng & Điều Phối Tập Trung
+
+* **Hệ thống Nhân bản Lưu lượng (`Mirror server` + 4 Bridge Hubs):**
+  * Đặt xen giữa các đường trục liên kết (`Dist13`, `Dist14`, `Dist15`, `Edge`) theo cơ chế **Out-of-Band TAP**.
+  * Sử dụng **Open vSwitch (OVS)** kết hợp 4 Bridge Hub độc lập để sao chép nguyên vẹn lưu lượng (bao gồm cả thẻ `802.1Q VLAN`) đẩy về 4 cổng giám sát (`ens5`–`ens8`) trên máy chủ **`IDS (Suricata)`** mà không làm ảnh hưởng đến hiệu năng luồng dữ liệu chính.
+  * *(Trong triển khai phần cứng thực tế, cụm này được thay thế trực tiếp bằng tính năng **SPAN/RSPAN** tích hợp sẵn trên Switch Cisco).*
+* **Bộ Điều Phối Tập Trung (`Centralized Orchestrator` trên `Management Server`):**
+  * **Listener (`listener.py`):** Thu thập nhật ký Syslog (`UDP 514`) từ các thiết bị Cisco và cảnh báo từ Suricata IDS vào cơ sở dữ liệu SQLite.
+  * **Approval Dashboard (`dashboard.py`):** Giao diện web bảo mật qua SSH Tunnel giúp quản trị viên giám sát sự cố và phê duyệt hành động xử lý (**Human-in-the-loop**).
+  * **Executor (`executor.py`):** Kết nối SSH tự động qua Netmiko để thực thi cô lập mềm (**Mức 1 - VACL**), cách ly cứng (**Mức 2 - VLAN 88**), giải phóng thiết bị (**Release**) và xác thực mã băm **SHA-256** trước khi khôi phục cấu hình sạch từ bản sao lưu (**Restore**).
+
+---
+
+## 3. Luồng Xử Lý Khép Kín 4 Giai Đoạn (End-to-End Workflow)
+
+```text
+[1. PHÁT HIỆN] ──> Mirror Server nhân bản gói tin ──> Suricata IDS / Listener phát hiện bất thường
+      │
+      ▼
+[2. CÔ LẬP]    ──> Quản trị viên duyệt trên Dashboard ──> Executor SSH đẩy VACL (Mức 1) / VLAN 88 (Mức 2)
+      │
+      ▼
+[3. QUÉT DIỆT] ──> Máy nhiễm bị nhốt tại VLAN 88 ──> Quarantine Server gắn NFS & quét diệt bằng ClamAV
+      │
+      ▼
+[4. KHÔI PHỤC] ──> Bấm Release trả về VLAN gốc ──> Kiểm tra mã băm SHA-256 & Restore cấu hình sạch
+```

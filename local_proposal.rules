@@ -1,0 +1,75 @@
+# ==============================================================================
+# FILE: local_proposal.rules (ENTERPRISE TUNED EDITION)
+# PROJECT: Isolation Defense Mechanism & Centralized Orchestrator (CSN 301)
+# ĐẶC ĐIỂM: Giảm thiểu False Positive, phân tách Client-to-Client & Whitelist Server
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# PHẦN 1: LUẬT MỨC 2 CHO ENDPOINT VLAN 10 (LATERAL MOVEMENT & RECONNAISSANCE)
+# ------------------------------------------------------------------------------
+
+# 1. Quét cổng nội bộ trong cùng VLAN 10 (Client-to-Client) -> Áp dụng VACL cô lập nội bộ
+# Tinh chỉnh: Nâng ngưỡng lên 30 gói SYN trong 3 giây (tránh nhầm với trình duyệt web mở nhiều tab)
+alert tcp $USER_VLAN10 any -> $USER_VLAN10 any (msg:"[VLAN10-LATERAL][ACTION:VACL] Intra-VLAN Port Scan (Client-to-Client)"; flags:S; threshold:type both, track by_src, count 30, seconds 3; classtype:attempted-recon; priority:2; sid:2000010; rev:2;)
+
+# 2. Quét cổng sang các VLAN khác, loại trừ các máy chủ dịch vụ hợp pháp ($ALLOWED_SERVERS) -> Đẩy Quarantine VLAN
+alert tcp $USER_VLAN10 any -> [$HOME_NET,!$ALLOWED_SERVERS] any (msg:"[VLAN10-LATERAL][ACTION:QUARANTINE] Inter-VLAN Port Scan Excluding Allowed Servers"; flags:S; threshold:type both, track by_src, count 25, seconds 3; classtype:attempted-recon; priority:2; sid:2000011; rev:2;)
+
+# 3. Ping Sweep (Quét IP sống) từ VLAN 10 -> Áp dụng VACL
+# Tinh chỉnh: Nâng ngưỡng lên 15 gói ICMP trong 3 giây (người dùng ping kiểm tra mạng 4 gói sẽ không bị bắt)
+alert icmp $USER_VLAN10 any -> $HOME_NET any (msg:"[VLAN10-RECON][ACTION:VACL] Internal ICMP Ping Sweep Detected"; itype:8; threshold:type both, track by_src, count 15, seconds 3; classtype:attempted-recon; priority:2; sid:2000012; rev:2;)
+
+# 4. Lây lan mã độc qua SMB (Port 445) giữa các máy trạm VLAN 10 với nhau -> Kích hoạt VACL + Quarantine
+# Tinh chỉnh: Chỉ bắt Client-to-Client (192.168.10.0/24 -> 192.168.10.0/24). Nhân viên truy cập File Server ở VLAN 20 vẫn hoạt động bình thường!
+alert tcp $USER_VLAN10 any -> $USER_VLAN10 445 (msg:"[VLAN10-LATERAL][ACTION:QUARANTINE] Unauthorized Peer-to-Peer SMB Connection";flow:stateless,to_server; flags:S; threshold:type both, track by_src, count 5, seconds 10; classtype:attempted-admin; priority:1; sid:2000013; rev:2;)
+
+# 5. Chiếm quyền từ xa / Brute-force SSH (22) hoặc RDP (3389) từ VLAN 10 vào nội bộ -> Áp dụng VACL
+# Tinh chỉnh: Cho phép gõ nhầm mật khẩu 1-2 lần; chỉ bắt khi có >= 6 phiên kết nối mới trong 15 giây
+alert tcp $USER_VLAN10 any -> $HOME_NET [22,3389] (msg:"[VLAN10-LATERAL][ACTION:VACL] Internal SSH/RDP Brute-Force Attempt";flow:stateless,to_server; flags:S; threshold:type both, track by_src, count 6, seconds 15; classtype:attempted-user; priority:2; sid:2000014; rev:2;)
+
+# 6. Vi phạm phân vùng: Endpoint VLAN 10 truy cập trái phép vào vùng quản trị (Management Zone - VLAN 40) -> Đẩy ngay Quarantine VLAN
+# Thực tế: Nhân viên không bao giờ có lý do hợp pháp để chạm vào mạng quản trị hạ tầng
+alert tcp $USER_VLAN10 any -> $MGMT_VLAN40 any (msg:"[POLICY-VIOLATION][ACTION:QUARANTINE] Unauthorized Access to Management Zone"; flags:S; classtype:policy-violation; priority:1; sid:2000016; rev:2;)
+
+
+# ------------------------------------------------------------------------------
+# PHẦN 2: BẢO VỆ TÀI SẢN TRỌNG YẾU (INTERNAL BACKUP SERVER - 192.168.20.10)
+# ------------------------------------------------------------------------------
+
+# 7. Bất kỳ kết nối TCP nào từ VLAN 10 tới Backup Server (192.168.20.10) đều bị coi là xâm nhập -> Đẩy Quarantine VLAN
+alert tcp $USER_VLAN10 any -> $BACKUP_SERVER any (msg:"[CRITICAL-ASSET][ACTION:QUARANTINE] Unauthorized Access Attempt to Backup Server"; flags:S; classtype:attempted-admin; priority:1; sid:2000020; rev:2;)
+
+
+# ------------------------------------------------------------------------------
+# PHẦN 3: PHÁT HIỆN MÃ ĐỘC C2, TẢI PAYLOAD & ĐÁNH CẮP DỮ LIỆU (APT / RANSOMWARE)
+# ------------------------------------------------------------------------------
+
+# 8. Phát hiện tải chuỗi thử nghiệm mã độc EICAR qua HTTP -> Đẩy Quarantine VLAN
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"[MALWARE-DOWNLOAD][ACTION:QUARANTINE] EICAR Test Payload Detected"; flow:established; content:"EICAR-STANDARD-ANTIVIRUS-TEST-FILE"; classtype:trojan-activity; priority:1; sid:2000030; rev:2;)
+
+# 9. Phát hiện tải file thực thi (.exe, .sh, .ps1, .elf) bằng công cụ dòng lệnh (curl, wget, PowerShell)
+# Tinh chỉnh: Không chặn người dùng tải phần mềm bằng Chrome/Edge; chỉ bắt script tự động tải payload ngầm
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"[MALWARE-DOWNLOAD][ACTION:QUARANTINE] Suspicious CLI Executable Download (curl/wget/PS)"; flow:established,to_server; pcre:"/\.(exe|sh|ps1|elf)(\?.*)?$/Ui"; pcre:"/User-Agent\x3a\s*(curl|Wget|PowerShell|Python-urllib)/Hi"; classtype:trojan-activity; priority:1; sid:2000031; rev:2;)
+
+# 10. Phát hiện kết nối Reverse Shell ra ngoài qua các cổng C2 phổ biến -> Cách ly Quarantine + Chặn Firewall
+alert tcp $HOME_NET any -> $EXTERNAL_NET [4444,1337,9001,31337] (msg:"[C2-CHANNEL][ACTION:QUARANTINE_AND_BLOCK] Outbound Reverse Shell Connection";flow:stateless,to_server; flags:S; classtype:trojan-activity; priority:1; sid:2000032; rev:2;)
+
+# 11. Phát hiện DNS Tunneling (Tuồn dữ liệu qua DNS)
+# Tinh chỉnh: Nâng kích thước gói DNS lên > 180 bytes (tránh nhầm bản ghi TXT hợp pháp của Microsoft 365 / Google)
+alert udp $HOME_NET any -> any 53 (msg:"[EXFILTRATION][ACTION:QUARANTINE] Potential DNS Tunneling (Oversized Query > 180B)"; dsize:>180; threshold:type both, track by_src, count 5, seconds 10; classtype:bad-unknown; priority:2; sid:2000033; rev:2;)
+
+
+# ------------------------------------------------------------------------------
+# PHẦN 4: BẢO VỆ VÙNG DMZ & PHÁT HIỆN TẤN CÔNG ĐÁNH LẠC HƯỚNG (DDoS)
+# ------------------------------------------------------------------------------
+
+# 12. Phát hiện tấn công Web (SQLi / Path Traversal / Command Injection) vào máy chủ DMZ -> Chặn IP nguồn trên Firewall
+alert http any any -> $DMZ_NET any (msg:"[DMZ-ATTACK][ACTION:FW_BLOCK] Web Application Attack Targeting DMZ Server"; flow:established,to_server; pcre:"/(UNION\s+SELECT|\.\.\/etc\/passwd|\/bin\/sh|cmd\.exe)/Ui"; classtype:web-application-attack; priority:1; sid:2000040; rev:2;)
+
+# 13. Nguyên tắc vàng DMZ: Chặn mọi kết nối chủ động (TCP SYN) khởi tạo từ DMZ đi ngược vào mạng nội bộ
+# Tinh chỉnh: Chỉ bắt gói khởi tạo kết nối mới (flags:S), cho phép các gói phản hồi (Established) nếu nội bộ chủ động gọi ra DMZ
+alert tcp $DMZ_NET any -> [$USER_VLAN10,$SERVER_VLAN20,$MGMT_VLAN40] any (msg:"[DMZ-BREACH][ACTION:FW_BLOCK] Unauthorized Inbound Connection Initiated from DMZ"; flags:S; classtype:policy-violation; priority:1; sid:2000041; rev:2;)
+
+# 14. Phát hiện tấn công SYN Flood (DDoS đánh lạc hướng)
+# Tinh chỉnh: Nâng ngưỡng lên 150 gói SYN trong 3 giây tới cùng 1 đích
+alert tcp any any -> $HOME_NET any (msg:"[DDOS][ACTION:FW_BLOCK] TCP SYN Flood Attack Detected"; flags:S; threshold:type both, track by_dst, count 150, seconds 3; classtype:attempted-dos; priority:2; sid:2000042; rev:2;)
